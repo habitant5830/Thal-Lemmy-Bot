@@ -38,6 +38,20 @@ def main():
     else:
         posted_links = []
 
+    COOLDOWN_SECONDS = 6 * 60 * 60  # 6 hours in seconds
+
+    # Check if a previous run happened within the cooldown window
+    if os.path.exists("last_run.json"):
+        with open("last_run.json", "r") as f:
+            data = json.load(f)
+            last_run = data.get("time", 0)
+            elapsed = time.time() - last_run
+            
+            if elapsed < COOLDOWN_SECONDS:
+                remaining_mins = int((COOLDOWN_SECONDS - elapsed) / 60)
+                print(f"Cooldown active. Try again in {remaining_mins} minutes.")
+                return
+
     for feed_url in FEEDS:
         feed = feedparser.parse(feed_url)
         for entry in feed.entries[:3]: 
@@ -93,6 +107,10 @@ def main():
                 print(f"Failed to post: {response.text}")
 
     print(f"Run complete. Total new posts made: {posted_count}")
+    
+    # Save the current time as the last successful run
+    with open("last_run.json", "w") as f:
+        json.dump({"time": time.time()}, f)
 
 if __name__ == "__main__":
     main()
