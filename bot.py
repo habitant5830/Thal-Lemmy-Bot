@@ -22,7 +22,7 @@ FEEDS = [
 
 def main():
     posted_count = 0
-    MAX_POSTS_PER_RUN = 4
+    MAX_POSTS_PER_RUN = 5
 
     # Load the expired list
     if os.path.exists("expired.json"):
@@ -38,7 +38,7 @@ def main():
     else:
         posted_links = []
 
-    COOLDOWN_SECONDS = 6 * 60 * 60  # 6 hours in seconds
+    COOLDOWN_SECONDS = 3 * 60 * 60  # 3 hours in seconds
 
     # Check if a previous run happened within the cooldown window
     if os.path.exists("last_run.json"):
