@@ -49,7 +49,7 @@ def main():
             
             if elapsed < COOLDOWN_SECONDS:
                 remaining_mins = int((COOLDOWN_SECONDS - elapsed) / 60)
-                print(f"Cooldown active. Try again in {remaining_mins} minutes.")
+                print(f"Max post limit exceeded! Cooldown active. Be patiet and Try again in {remaining_mins} minutes.")
                 return
 
     for feed_url in FEEDS:
@@ -108,9 +108,12 @@ def main():
 
     print(f"Run complete. Total new posts made: {posted_count}")
     
-    # Save the current time as the last successful run
-    with open("last_run.json", "w") as f:
-        json.dump({"time": time.time()}, f)
+    if posted_count>=MAX_POSTS_PER_RUN:
+        with open("last_run.json", "w") as f:
+            json.dump({"time": time.time()},f)
+    else:
+        if os.path.exists("last_run.json"):
+            os.remove("last_run.json")
 
 if __name__ == "__main__":
     main()
