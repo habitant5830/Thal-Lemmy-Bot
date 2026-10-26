@@ -18,7 +18,22 @@ FEEDS = [
     "https://www.gamingonlinux.com/article_rss.php", # Dedicated Linux gaming coverage
     "https://9to5linux.com/feed",                    # Reliable distro & desktop release tracker
     "https://archlinux.org/feeds/news/"              # Direct Arch Linux critical notices & updates
+    "https://bits.debian.org/feeds/atom.xml"
 ]
+
+# Promotional keywords collection
+PROMOTIONAL_PHRASES = [
+    "humble bundle",
+    "steam sale",
+    "discount code",
+    "limited time offer",
+    "save % on"
+]
+
+def is_promotional(title: str) -> bool:
+    title_lower = title.lower()
+    # Check if any strict promotional phrase exists in the title
+    return any(phrase in title_lower for phrase in PROMOTIONAL_PHRASES)
 
 def main():
     posted_count = 0
@@ -62,6 +77,13 @@ def main():
             if entry.link in posted_links or entry.link in expired_links:
                 print(f"Skipping (already processed): {entry.title}")
                 continue
+            
+            # Skip promotional blogs
+            title = entry.get("title", "")
+
+            if is_promotional(title):
+                print(f"Skipping promotional post: {title}")
+                continue  # Skip to the next article
 
             # Skip paywalled items or weekly roundups
             if "[$]" in entry.title or "Weekly Edition" in entry.title:
