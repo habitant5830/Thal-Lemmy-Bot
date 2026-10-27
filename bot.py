@@ -21,20 +21,6 @@ FEEDS = [
     "https://bits.debian.org/feeds/atom.xml"
 ]
 
-# Promotional keywords collection
-PROMOTIONAL_PHRASES = [
-    "humble bundle",
-    "steam sale",
-    "discount code",
-    "limited time offer",
-    "save % on"
-]
-
-def is_promotional(title: str) -> bool:
-    title_lower = title.lower()
-    # Check if any strict promotional phrase exists in the title
-    return any(phrase in title_lower for phrase in PROMOTIONAL_PHRASES)
-
 def main():
     posted_count = 0
     MAX_POSTS_PER_RUN = 10
@@ -68,7 +54,11 @@ def main():
                 return
 
     for feed_url in FEEDS:
-        feed = feedparser.parse(feed_url)
+        try:
+            feed = feedparser.parse(feed_url)
+        except:
+            print("Failed to reach server", feed_url)
+            continue
         for entry in feed.entries[:3]: 
             if posted_count >= MAX_POSTS_PER_RUN:
                 break
@@ -77,13 +67,6 @@ def main():
             if entry.link in posted_links or entry.link in expired_links:
                 print(f"Skipping (already processed): {entry.title}")
                 continue
-            
-            # Skip promotional blogs
-            title = entry.get("title", "")
-
-            if is_promotional(title):
-                print(f"Skipping promotional post: {title}")
-                continue  # Skip to the next article
 
             # Skip paywalled items or weekly roundups
             if "[$]" in entry.title or "Weekly Edition" in entry.title:
