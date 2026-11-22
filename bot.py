@@ -13,11 +13,12 @@ COMMUNITY_ID = int(os.environ.get("COMMUNITY_ID", 0))
 
 # Curated, high-signal, human-driven Linux feeds
 FEEDS = [
-    "https://www.phoronix.com/rss.php",              # Deep kernel, hardware & benchmarks
-    "https://lwn.net/headlines/newrss",              # Technical kernel and community analysis
-    "https://www.gamingonlinux.com/article_rss.php", # Dedicated Linux gaming coverage
-    "https://9to5linux.com/feed",                    # Reliable distro & desktop release tracker
-    "https://archlinux.org/feeds/news/",              # Direct Arch Linux critical notices & updates
+    "https://www.phoronix.com/rss.php",              
+    "https://lwn.net/headlines/newrss",              
+    "https://www.gamingonlinux.com/article_rss.php", 
+    "https://fedoramagazine.org/feed/",
+    "https://www.omgubuntu.co.uk/feed",                   
+    "https://archlinux.org/feeds/news/",             
     "https://bits.debian.org/feeds/atom.xml"
 ]
 
