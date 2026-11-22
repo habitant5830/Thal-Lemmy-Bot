@@ -17,7 +17,7 @@ FEEDS = [
     "https://lwn.net/headlines/newrss",              # Technical kernel and community analysis
     "https://www.gamingonlinux.com/article_rss.php", # Dedicated Linux gaming coverage
     "https://9to5linux.com/feed",                    # Reliable distro & desktop release tracker
-    "https://archlinux.org/feeds/news/"              # Direct Arch Linux critical notices & updates
+    "https://archlinux.org/feeds/news/",              # Direct Arch Linux critical notices & updates
     "https://bits.debian.org/feeds/atom.xml"
 ]
 
