@@ -1,7 +1,4 @@
 .env
-posted.json
-expired.json
-last_run.json
 venv/
 __pycache__/
 bot.log

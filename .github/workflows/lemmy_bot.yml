@@ -1,0 +1,31 @@
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lemmy automated bot
+        env:
+          LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
+          JWT_TOKEN: ${{ secrets.JWT_TOKEN }}
+          COMMUNITY_ID: ${{ secrets.COMMUNITY_ID }}
+        run: |
+          python -m venv venv
+          source venv/bin/activate
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          python bot.py
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add posted.json expired.json last_run.json
+            git commit -m "Update bot state"
+            git pull --rebase
+            git push
+          fi
