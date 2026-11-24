@@ -40,7 +40,7 @@ def main():
     else:
         posted_links = []
 
-    COOLDOWN_SECONDS = 2 * 60 * 60  # 3 hours in seconds
+    COOLDOWN_SECONDS = 2 * 60 * 60  # 2 hours in seconds
 
     # Check if a previous run happened within the cooldown window
     if os.path.exists("last_run.json"):
@@ -55,26 +55,35 @@ def main():
                 return
 
     for feed_url in FEEDS:
+
+        if posted_count >= MAX_POSTS_PER_RUN:
+            break
+
         try:
             feed = feedparser.parse(feed_url)
         except:
             print("Failed to reach server", feed_url)
             continue
-        for entry in feed.entries[:3]: 
+        for entry in feed.entries: 
+            # Link check
+            link = getattr(entry, "link", None)
+            if not link:
+                continue
+
             if posted_count >= MAX_POSTS_PER_RUN:
                 break
 
             # Skip if already processed in previous runs
-            if entry.link in posted_links or entry.link in expired_links:
+            if link in posted_links or link in expired_links:
                 print(f"Skipping (already processed): {entry.title}")
                 continue
 
             # Skip paywalled items or weekly roundups
             if "[$]" in entry.title or "Weekly Edition" in entry.title:
                 print(f"Skipping weekly/subscription post: {entry.title}")
-                expired_links.append(entry.link)
+                expired_links.append(link)
                 with open("expired.json", "w") as f:
-                    json.dump(expired_links, f)
+                    json.dump(expired_links, f, indent=2)
                 continue
 
             # Check age: Skip and save to expired.json if older than 24 hours (86400 seconds)
@@ -84,9 +93,9 @@ def main():
                 
                 if (current_time - article_time) > 86400:
                     print(f"Skipping old news (>24h): {entry.title}")
-                    expired_links.append(entry.link)
+                    expired_links.append(link)
                     with open("expired.json", "w") as f:
-                        json.dump(expired_links, f)
+                        json.dump(expired_links, f, indent=2)
                     continue
             
             print(f"Attempting to post: {entry.title}")
@@ -94,29 +103,33 @@ def main():
             post_data = {
                 "community_id": COMMUNITY_ID,
                 "name": entry.title,
-                "url": entry.link,
+                "url": link,
                 "body": f"Source: {feed.feed.get('title', 'RSS Feed')}"
             }
             
             headers = {"Authorization": f"Bearer {JWT_TOKEN}"}
-            post_data["auth"] = JWT_TOKEN
+            #post_data["auth"] = JWT_TOKEN
 
-            response = requests.post(f"{INSTANCE}/api/v3/post", json=post_data, headers=headers)
-            
+            try:
+                response = requests.post(f"{INSTANCE}/api/v3/post", json=post_data, headers=headers, timeout=15,)
+            except requests.RequestException:
+                print("Failed to reach lemmy. Please try again after sometime...")
+                continue
+                
             if response.status_code == 200:
                 print("Successfully posted!")
                 posted_count += 1
-                posted_links.append(entry.link)
+                posted_links.append(link)
                 with open("posted.json", "w") as f:
-                    json.dump(posted_links, f)
+                    json.dump(posted_links, f, indent=2)
             else:
-                print(f"Failed to post: {response.text}")
+                print(f"Failed to post: {response.text}")     
 
     print(f"Run complete. Total new posts made: {posted_count}")
     
     if posted_count>=MAX_POSTS_PER_RUN:
         with open("last_run.json", "w") as f:
-            json.dump({"time": time.time()},f)
+            json.dump({"time": time.time()},f, indent=2)
     else:
         if os.path.exists("last_run.json"):
             os.remove("last_run.json")
