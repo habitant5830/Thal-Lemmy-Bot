@@ -44,15 +44,18 @@ def main():
 
     # Check if a previous run happened within the cooldown window
     if os.path.exists("last_run.json"):
-        with open("last_run.json", "r") as f:
-            data = json.load(f)
+        try:
+            with open("last_run.json", "r") as f:
+                data = json.load(f)
             last_run = data.get("time", 0)
             elapsed = time.time() - last_run
-            
+
             if elapsed < COOLDOWN_SECONDS:
                 remaining_mins = int((COOLDOWN_SECONDS - elapsed) / 60)
                 print(f"Max post limit exceeded! Cooldown active. Be patiet and Try again in {remaining_mins} minutes.")
                 return
+        except (json.JSONDecodeError, OSError, AttributeError):
+            print("Warning: last_run.json is empty or invalid; ignoring cooldown.")
 
     for feed_url in FEEDS:
 
