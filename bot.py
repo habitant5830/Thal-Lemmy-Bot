@@ -4,6 +4,7 @@ import feedparser
 import requests
 import json
 import os
+import sys
 import sqlite3
 import re
 import unicodedata
@@ -24,9 +25,12 @@ ALLOW_PUBLISH = os.environ.get(
     "ALLOW_PUBLISH", "false"
 ).lower() == "true"
 
-DB_PATH = Path(__file__).resolve().parent / (
+DB_NAME = os.environ.get(
+    "BOT_DATABASE",
     "lemmy_bot_test.db" if DRY_RUN else "lemmy_bot.db"
 )
+
+DB_PATH = Path(__file__).resolve().parent / DB_NAME
 
 # Configuration validation
 if not INSTANCE:
@@ -83,6 +87,37 @@ def initialize_database():
             )
         """)
 
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS publication_attempts (
+                canonical_url TEXT PRIMARY KEY,
+                normalized_title TEXT NOT NULL,
+                source TEXT NOT NULL,
+                status TEXT NOT NULL
+                    CHECK(status IN (
+                        'pending',
+                        'posted',
+                        'uncertain'
+                    )),
+                run_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+        """)
+
+        # Add article_title to databases created by the earlier schema.
+        columns = {
+            row[1]
+            for row in connection.execute(
+                "PRAGMA table_info(publication_attempts)"
+            )
+        }
+
+        if "article_title" not in columns:
+            connection.execute("""
+                ALTER TABLE publication_attempts
+                ADD COLUMN article_title TEXT NOT NULL DEFAULT ''
+            """)
+
         connection.commit()
 
 def normalize_url(url):
@@ -122,7 +157,7 @@ def normalize_title(title):
     return " ".join(title.split())
 
 def article_exists(url):
-    """Check whether an article has already been processed."""
+    """Check whether an article has already been processed or reserved."""
 
     canonical_url = normalize_url(url)
 
@@ -132,8 +167,15 @@ def article_exists(url):
             SELECT 1
             FROM processed_articles
             WHERE canonical_url = ?
+
+            UNION ALL
+
+            SELECT 1
+            FROM publication_attempts
+            WHERE canonical_url = ?
+
             LIMIT 1
-        """, (canonical_url,)).fetchone()
+        """, (canonical_url, canonical_url)).fetchone()
 
     return result is not None
 
@@ -162,6 +204,157 @@ def record_article(url, title, status):
             status,
             int(time.time())
         ))
+
+def reserve_article(url, title, source, run_id):
+    """Durably reserve an article before attempting publication."""
+
+    canonical_url = normalize_url(url)
+    normalized_title = normalize_title(title)
+    now = int(time.time())
+
+    with sqlite3.connect(DB_PATH, timeout=30) as connection:
+        cursor = connection.execute("""
+            INSERT OR IGNORE INTO publication_attempts (
+                canonical_url,
+                article_title,
+                normalized_title,
+                source,
+                status,
+                run_id,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
+        """, (
+            canonical_url,
+            title,
+            normalized_title,
+            source,
+            run_id,
+            now,
+            now
+        ))
+
+        return cursor.rowcount == 1
+
+
+def get_pending_articles(run_id):
+    """Retrieve pending articles reserved by this workflow run."""
+
+    with sqlite3.connect(DB_PATH, timeout=30) as connection:
+        connection.row_factory = sqlite3.Row
+
+        rows = connection.execute("""
+                        SELECT canonical_url, article_title, normalized_title, source
+            FROM publication_attempts
+            WHERE status = 'pending'
+              AND run_id = ?
+            ORDER BY created_at, canonical_url
+        """, (run_id,)).fetchall()
+
+    return [dict(row) for row in rows]
+
+
+def update_publication_attempt(url, run_id, status):
+    """Complete a pending attempt without allowing automatic retries."""
+
+    if status not in ("posted", "uncertain"):
+        raise ValueError("Invalid publication-attempt status")
+
+    canonical_url = normalize_url(url)
+
+    with sqlite3.connect(DB_PATH, timeout=30) as connection:
+        cursor = connection.execute("""
+            UPDATE publication_attempts
+            SET status = ?, updated_at = ?
+            WHERE canonical_url = ?
+              AND run_id = ?
+              AND status = 'pending'
+        """, (
+            status,
+            int(time.time()),
+            canonical_url,
+            run_id
+        ))
+
+        if cursor.rowcount != 1:
+            raise RuntimeError(
+                f"Could not update pending publication attempt: {canonical_url}"
+            )
+
+def complete_publication(url, title, run_id):
+    """Atomically record a confirmed post and complete its attempt."""
+
+    canonical_url = normalize_url(url)
+    normalized_title = normalize_title(title)
+    now = int(time.time())
+
+    with sqlite3.connect(DB_PATH, timeout=30) as connection:
+
+        cursor = connection.execute("""
+            UPDATE publication_attempts
+            SET status = 'posted', updated_at = ?
+            WHERE canonical_url = ?
+              AND run_id = ?
+              AND status = 'pending'
+        """, (now, canonical_url, run_id))
+
+        if cursor.rowcount != 1:
+            raise RuntimeError(
+                f"Could not complete publication: {canonical_url}"
+            )
+
+        connection.execute("""
+            INSERT OR IGNORE INTO processed_articles (
+                canonical_url,
+                normalized_title,
+                status,
+                processed_at
+            )
+            VALUES (?, ?, 'posted', ?)
+        """, (canonical_url, normalized_title, now))
+
+
+def publish_reserved(run_id):
+    """Publish only articles reserved by this particular run."""
+
+    if DRY_RUN or not ALLOW_PUBLISH:
+        raise RuntimeError(
+            "Publishing blocked. Both DRY_RUN=false and "
+            "ALLOW_PUBLISH=true are required."
+        )
+
+    posted_count = 0
+    pending_articles = get_pending_articles(run_id)
+
+    for article in pending_articles:
+
+        url = article["canonical_url"]
+        title = article["article_title"]
+        source = article["source"]
+
+        print(f"Attempting reserved article: {title}")
+
+        if publish_article(title, url, source):
+
+            complete_publication(url, title, run_id)
+            posted_count += 1
+            print(f"Confirmed and recorded: {title}")
+
+        else:
+
+            update_publication_attempt(url, run_id, "uncertain")
+            print(
+                f"Outcome uncertain; automatic retry prohibited: {title}"
+            )
+
+    print(f"Publication stage complete. Confirmed posts: {posted_count}")
+
+    if posted_count >= 10:
+        save_last_batch_time(time.time())
+        print("Maximum batch reached. Two-hour cooldown activated.")
+
+    return posted_count
 
 def get_last_batch_time():
     """Read the timestamp of the last completed 10-post batch."""
@@ -311,7 +504,7 @@ def publish_article(title, link, source):
         print(f"Failed to reach Lemmy: {error}")
         return False
 
-    if response.status_code == 200:
+    if response.status_code in (200, 201):
         print("Successfully posted!")
         return True
 
@@ -402,9 +595,54 @@ def migrate_legacy_data():
 
     print("Legacy JSON migration completed.")
 
+def reserve_feeds(max_articles_per_run, run_id):
+    """Find eligible RSS articles and reserve them without publishing."""
+
+    reserved_count = 0
+
+    for feed_url in FEEDS:
+
+        if reserved_count >= max_articles_per_run:
+            break
+
+        feed = fetch_feed(feed_url)
+
+        if feed is None:
+            continue
+
+        for entry in feed.entries:
+
+            if reserved_count >= max_articles_per_run:
+                break
+
+            link = getattr(entry, "link", None)
+
+            if not link:
+                continue
+
+            title = getattr(entry, "title", "Untitled article")
+
+            if should_skip_article(entry, link, title):
+                continue
+
+            source = feed.feed.get("title", "RSS Feed")
+
+            if reserve_article(link, title, source, run_id):
+                reserved_count += 1
+                print(f"Reserved: {title}")
+
+    print(f"Reservation complete. Total reserved: {reserved_count}")
+
+    return reserved_count
 
 def process_feeds(max_posts_per_run):
-    """Process RSS feeds and publish eligible articles."""
+    """Process RSS feeds in dry-run mode only."""
+
+    if not DRY_RUN:
+        raise RuntimeError(
+            "process_feeds() is disabled outside dry-run mode. "
+            "Use the reserve and publish commands."
+        )
 
     posted_count = 0
 
@@ -446,38 +684,75 @@ def process_feeds(max_posts_per_run):
 
 def main():
 
-    # Prevent accidental production execution
-    if not DRY_RUN and not ALLOW_PUBLISH:
-        raise RuntimeError(
-            "Production execution blocked. "
-            "Set ALLOW_PUBLISH=true to authorize publishing."
+    if len(sys.argv) == 1:
+        if not DRY_RUN:
+            raise SystemExit(
+                "Production requires an explicit command: reserve or publish."
+            )
+        command = "dry-run"
+
+    elif len(sys.argv) == 2 and sys.argv[1] in (
+        "reserve", "publish", "dry-run"
+    ):
+        command = sys.argv[1]
+
+    else:
+        raise SystemExit(
+            "Usage: python bot.py [dry-run|reserve|publish]"
         )
 
+    if command == "dry-run" and not DRY_RUN:
+        raise RuntimeError("Dry-run command requires DRY_RUN=true.")
+
     print("Starting Lemmy RSS bot...")
-
-    if DRY_RUN:
-        print("[MODE] DRY RUN - No posts will be submitted.")
-    else:
-        print("[MODE] PRODUCTION - Publishing is enabled.")
-
+    print(f"[MODE] {'DRY RUN' if DRY_RUN else 'PRODUCTION'}")
     print(f"[DATABASE] {DB_PATH.name}")
 
     initialize_database()
     migrate_legacy_data()
 
-    MAX_POSTS_PER_RUN = 10
+    run_id = None
 
-    if batch_cooldown_active():
-        return
+    if command in ("reserve", "publish"):
+        run_id = os.environ.get("GITHUB_RUN_ID")
 
-    posted_count = process_feeds(MAX_POSTS_PER_RUN)
+        if not run_id:
+            raise RuntimeError(
+                "GITHUB_RUN_ID is required for staged execution."
+            )
 
-    print(f"Run complete. Total new posts made: {posted_count}")
+    if command == "dry-run":
 
-    # Activate cooldown only after 10 successful posts.
-    if posted_count >= MAX_POSTS_PER_RUN:
-        save_last_batch_time(time.time())
-        print("Maximum batch reached. Two-hour cooldown activated.")
+        if batch_cooldown_active():
+            print("Batch cooldown active. Skipping this run.")
+            return
+
+        posted_count = process_feeds(10)
+
+        print(
+            f"Run complete. Total new posts made: {posted_count}"
+        )
+
+        if posted_count >= 10:
+            save_last_batch_time(time.time())
+            print("Maximum batch reached. Two-hour cooldown activated.")
+
+    elif command == "reserve":
+
+        if batch_cooldown_active():
+            print("Batch cooldown active. No reservations made.")
+            return
+
+        reserved_count = reserve_feeds(10, run_id)
+
+        print(
+            f"Reservation stage complete. "
+            f"Articles reserved: {reserved_count}"
+        )
+
+    elif command == "publish":
+
+        publish_reserved(run_id)
 
 
 if __name__ == "__main__":

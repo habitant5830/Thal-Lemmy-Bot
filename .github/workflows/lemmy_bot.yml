@@ -1,3 +1,5 @@
+name: Lemmy RSS Bot
+
 on:
   workflow_dispatch:
 
@@ -5,55 +7,158 @@ concurrency:
   group: lemmy-rss-bot
   cancel-in-progress: false
 
+permissions:
+  contents: write
+
 jobs:
   run-bot:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Lemmy automated bot
-        env:
-          LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
-          JWT_TOKEN: ${{ secrets.JWT_TOKEN }}
-          COMMUNITY_ID: ${{ secrets.COMMUNITY_ID }}
-          DRY_RUN: "true"
-          ALLOW_PUBLISH: "false"
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
         run: |
           set -e
           python -m venv venv
           source venv/bin/activate
           pip install --upgrade pip
           pip install -r requirements.txt
-          python bot.py
-          python - <<'PY'
+
+      - name: Safe dry run
+        if: ${{ vars.LEMMY_PUBLISH_ENABLED != 'true' }}
+        env:
+          LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
+          JWT_TOKEN: ${{ secrets.JWT_TOKEN }}
+          COMMUNITY_ID: ${{ secrets.COMMUNITY_ID }}
+          DRY_RUN: "true"
+          ALLOW_PUBLISH: "false"
+          BOT_DATABASE: "lemmy_bot_test.db"
+        run: |
+          set -e
+          source venv/bin/activate
+          python bot.py dry-run
+
+      - name: Reserve articles
+        if: ${{ vars.LEMMY_PUBLISH_ENABLED == 'true' }}
+        env:
+          LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
+          JWT_TOKEN: ${{ secrets.JWT_TOKEN }}
+          COMMUNITY_ID: ${{ secrets.COMMUNITY_ID }}
+          DRY_RUN: "false"
+          ALLOW_PUBLISH: "false"
+          BOT_DATABASE: "lemmy_bot.db"
+        run: |
+          set -e
+          source venv/bin/activate
+          python bot.py reserve
+
+      - name: Persist database before publication
+        run: |
+          set -e
+
+          if [ "${{ vars.LEMMY_PUBLISH_ENABLED }}" = "true" ]; then
+            DB_FILE="lemmy_bot.db"
+          else
+            DB_FILE="lemmy_bot_test.db"
+          fi
+
+          if [ ! -f "$DB_FILE" ]; then
+            echo "Database missing: $DB_FILE"
+            exit 1
+          fi
+
+          python - "$DB_FILE" <<'PY'
           import sqlite3
-          from pathlib import Path
+          import sys
 
-          for database in ("lemmy_bot_test.db", "lemmy_bot.db"):
-              if Path(database).exists():
-                  with sqlite3.connect(database, timeout=30) as connection:
-                      result = connection.execute(
-                          "PRAGMA wal_checkpoint(TRUNCATE)"
-                      ).fetchone()
+          database = sys.argv[1]
 
-                      if result and result[0] != 0:
-                          raise RuntimeError(
-                              f"SQLite checkpoint failed: {database}"
-                          )
+          with sqlite3.connect(database, timeout=30) as connection:
+              result = connection.execute(
+                  "PRAGMA wal_checkpoint(TRUNCATE)"
+              ).fetchone()
 
+              if result and result[0] != 0:
+                  raise RuntimeError("SQLite checkpoint failed")
+
+              integrity = connection.execute(
+                  "PRAGMA integrity_check"
+              ).fetchone()
+
+              if integrity != ("ok",):
+                  raise RuntimeError(
+                      f"SQLite integrity check failed: {integrity}"
+                  )
+
+          print(f"Database verified: {database}")
           PY
 
-          for f in lemmy_bot_test.db lemmy_bot.db; do
-            if [ -f "$f" ]; then
-              git add "$f"
-            fi
-          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -f "$DB_FILE"
 
           if ! git diff --cached --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -m "Update SQLite bot database"
-            git pull --rebase origin main
-            git push
+            git push origin HEAD:main
+          else
+            echo "No database changes to commit."
+          fi
+
+      - name: Publish reserved articles
+        id: publish
+        if: ${{ vars.LEMMY_PUBLISH_ENABLED == 'true' }}
+        env:
+          LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
+          JWT_TOKEN: ${{ secrets.JWT_TOKEN }}
+          COMMUNITY_ID: ${{ secrets.COMMUNITY_ID }}
+          DRY_RUN: "false"
+          ALLOW_PUBLISH: "true"
+          BOT_DATABASE: "lemmy_bot.db"
+        run: |
+          set -e
+          source venv/bin/activate
+          python bot.py publish
+
+      - name: Persist publication results
+        if: ${{ always() && !cancelled() && vars.LEMMY_PUBLISH_ENABLED == 'true' && steps.publish.outcome != 'skipped' }}
+        run: |
+          set -e
+
+          python - <<'PY'
+          import sqlite3
+
+          with sqlite3.connect("lemmy_bot.db", timeout=30) as connection:
+              result = connection.execute(
+                  "PRAGMA wal_checkpoint(TRUNCATE)"
+              ).fetchone()
+
+              if result and result[0] != 0:
+                  raise RuntimeError("SQLite checkpoint failed")
+
+              integrity = connection.execute(
+                  "PRAGMA integrity_check"
+              ).fetchone()
+
+              if integrity != ("ok",):
+                  raise RuntimeError(
+                      f"SQLite integrity check failed: {integrity}"
+                  )
+
+          print("Publication database verified.")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -f lemmy_bot.db
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Record Lemmy publication results"
+            git push origin HEAD:main
+          else
+            echo "No publication database changes to commit."
           fi
