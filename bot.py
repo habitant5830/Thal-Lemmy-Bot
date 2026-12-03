@@ -225,17 +225,31 @@ def batch_cooldown_active():
 
     return False
 
-
 def fetch_feed(feed_url):
-    """Fetch and parse an RSS feed."""
+    """Fetch and parse an RSS feed safely."""
 
     try:
-        return feedparser.parse(feed_url)
+        response = requests.get(feed_url, timeout=(10, 30))
+        response.raise_for_status()
 
-    except Exception as error:
+        feed = feedparser.parse(response.content)
+
+        if getattr(feed, "bozo", False):
+            print(
+                f"Invalid or malformed feed {feed_url}: "
+                f"{feed.bozo_exception}"
+            )
+            return None
+
+        return feed
+
+    except requests.RequestException as error:
         print(f"Failed to reach feed {feed_url}: {error}")
         return None
 
+    except Exception as error:
+        print(f"Failed to parse feed {feed_url}: {error}")
+        return None
 
 def should_skip_article(entry, link, title):
     """Determine whether an RSS article should be skipped."""
