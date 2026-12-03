@@ -1,6 +1,10 @@
 on:
   workflow_dispatch:
 
+concurrency:
+  group: lemmy-rss-bot
+  cancel-in-progress: false
+
 jobs:
   run-bot:
     runs-on: ubuntu-latest
@@ -13,21 +17,43 @@ jobs:
           LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
           JWT_TOKEN: ${{ secrets.JWT_TOKEN }}
           COMMUNITY_ID: ${{ secrets.COMMUNITY_ID }}
+          DRY_RUN: "true"
+          ALLOW_PUBLISH: "false"
         run: |
+          set -e
           python -m venv venv
           source venv/bin/activate
           pip install --upgrade pip
           pip install -r requirements.txt
           python bot.py
-          if [ -n "$(git status --porcelain)" ]; then
+          python - <<'PY'
+          import sqlite3
+          from pathlib import Path
+
+          for database in ("lemmy_bot_test.db", "lemmy_bot.db"):
+              if Path(database).exists():
+                  with sqlite3.connect(database, timeout=30) as connection:
+                      result = connection.execute(
+                          "PRAGMA wal_checkpoint(TRUNCATE)"
+                      ).fetchone()
+
+                      if result and result[0] != 0:
+                          raise RuntimeError(
+                              f"SQLite checkpoint failed: {database}"
+                          )
+
+          PY
+
+          for f in lemmy_bot_test.db lemmy_bot.db; do
+            if [ -f "$f" ]; then
+              git add "$f"
+            fi
+          done
+
+          if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            for f in posted.json expired.json last_run.json; do
-              [ -f "$f" ] && git add "$f"
-            done
-            if ! git diff --cached --quiet; then
-              git commit -m "Update bot state"
-              git pull --rebase origin main
-              git push
-            fi
+            git commit -m "Update SQLite bot database"
+            git pull --rebase origin main
+            git push
           fi
