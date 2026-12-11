@@ -1,3 +1,17 @@
+# Archived — Migrated to Thal Bots
+
+This repository has been archived.
+
+The Lemmy RSS publishing bot has been migrated into **Thal Bots**, a unified project that shares infrastructure across Mastodon and Lemmy.
+
+All future development, maintenance, and updates will take place in the new repository.
+
+**New home:** https://github.com/habitant5830/Thal-Bots
+
+Thank you for your interest in this project.
+
+**Thal · Independent automation**
+
 # Thal Lemmy Bot
 
 An automated RSS bot that collects Linux, open-source, and technology news from configured feeds and publishes updates to Lemmy communities.
