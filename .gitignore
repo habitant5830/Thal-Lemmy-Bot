@@ -5,5 +5,3 @@ bot.log
 *.db
 *.db-wal
 *.db-shm
-!lemmy_bot_test.db
-!lemmy_bot.db
